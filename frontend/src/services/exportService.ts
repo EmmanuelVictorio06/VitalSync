@@ -11,6 +11,9 @@
  */
 import { csvDate, csvDateTime, downloadCsv, type CsvCell } from '../lib/csv';
 import { dbRoleLabelPt } from '../lib/roles';
+import { supabase } from '../lib/supabase';
+import { buildXlsx } from '../lib/xlsx';
+import { buildStudyWorkbook, studyPatientCount, type StudyExportPayload } from '../lib/studyExport';
 import { patientService } from './patientService';
 import { alertService } from './alertService';
 import { teamService } from './teamService';
@@ -26,6 +29,18 @@ const STUDY_GROUP_LABEL: Record<string, string> = {
 
 function today(): string {
   return new Date().toISOString().slice(0, 10);
+}
+
+const XLSX_MIME = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
+
+function downloadBytes(filename: string, bytes: Uint8Array, type: string): void {
+  const blob = new Blob([bytes.buffer as ArrayBuffer], { type });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = filename;
+  a.click();
+  URL.revokeObjectURL(url);
 }
 
 export const exportService = {
@@ -123,5 +138,27 @@ export const exportService = {
     ];
     downloadCsv(`vitalsync_adesao_${today()}.csv`, rows);
     return items.length;
+  },
+
+  /**
+   * Pacote completo do ESTUDO (.xlsx com várias abas + dicionário de dados):
+   * pacientes, medições, alertas, linha do tempo de ações, recontatos,
+   * acompanhamentos, avaliação de 30 dias, notificações e regras clínicas.
+   * Pseudonimizado por padrão; `identified` acrescenta abas sigilosas com
+   * nome/telefone. Os dados vêm da RPC `admin_export_study_data` (só Admin,
+   * auditada); as abas são definidas em lib/studyExport.ts.
+   */
+  async study(opts: { includeTest?: boolean; includeArchived?: boolean; identified?: boolean } = {}): Promise<number> {
+    const { data, error } = await supabase.rpc('admin_export_study_data', {
+      p_include_test: !!opts.includeTest,
+      p_include_archived: !!opts.includeArchived,
+      p_identified: !!opts.identified,
+    });
+    if (error) throw new Error(error.message);
+    const payload = (data ?? {}) as StudyExportPayload;
+    const bytes = buildXlsx(buildStudyWorkbook(payload));
+    const suffix = opts.identified ? '_IDENTIFICADO' : '';
+    downloadBytes(`vitalsync_estudo_${today()}${suffix}.xlsx`, bytes, XLSX_MIME);
+    return studyPatientCount(payload);
   },
 };
